@@ -1,0 +1,146 @@
+# Submit tiny-checkers-engine to make.fun via GitHub Actions.
+#
+# Competition: tiny-checkers-01-run-20261201 ($250, free entry).
+# Deadline: 8 Dec 2026 11:00 WIB. Entry type: public GitHub repo
+# (https://github.com/azizp0549/tiny-checkers-engine) + commit on its
+# `submission` branch + transcript bundle. This workflow lives IN that
+# repo, so its GITHUB_TOKEN can push the branch.
+#
+# Two runs (the login approval is a human step in the middle):
+#   1. phase=submit -> runs submit.sh, prints the make.fun connect code/link.
+#      Relay the code to the owner; he approves it signed in as @aznovzkapes
+#      (code valid 15 min). submit.sh waits 840 s for the approval.
+#      If the run prints SUBMITTED, done.
+#   2. phase=finish -> only if run 1 ended WAITING_FOR_APPROVAL. Needs the
+#      submit run's id (submit_run_id input): restores the saved state with
+#      `gh run download`, completes the login, submits.
+#
+# The runner is ephemeral: wallet.json + state are saved as a workflow
+# artifact in BOTH runs (include-hidden-files so the entry/ git dir and
+# .makefun/ survive). NEVER commit wallet.json, NEVER print it in logs.
+# After a successful submit, download the final artifact and store
+# wallet.json mode 600 on the VM at
+# ~/workspace/makefun/wallets/checkers-wallet.json (already created at
+# build time; confirm the address matches the run log's wallet= line).
+name: Submit to make.fun — Tiny Checkers Engine
+
+"on":
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: 'submit = run submit.sh and print the connect code; finish = complete login and submit'
+        required: true
+        default: submit
+        type: choice
+        options:
+          - submit
+          - finish
+      submit_run_id:
+        description: 'finish only: the numeric id of the phase=submit run (from its URL)'
+        required: false
+        default: ''
+        type: string
+      repo_url:
+        description: 'Public GitHub repo for the entry'
+        required: false
+        default: 'https://github.com/azizp0549/tiny-checkers-engine'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: makefun-checkers-submit
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    if: ${{ inputs.phase == 'submit' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Tool versions
+        run: |
+          node --version
+          git --version
+          gh --version
+
+      - name: Download submit pack
+        run: |
+          curl -fsSL -o pack.zip https://github.com/azizp0549/tiny-checkers-engine/releases/download/pack-v1/checkers-submit-pack.zip
+          echo "485fffcac282d128f9fc44010eb269a405baf8cba9726434477cfbd882b2abf2  pack.zip" | sha256sum -c -
+          unzip -q pack.zip
+          ls checkers-submit-pack/
+
+      - name: Authenticate git with the workflow token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh auth setup-git
+
+      - name: Run submit.sh (prints the make.fun connect code)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_URL: ${{ inputs.repo_url }}
+        run: |
+          cd checkers-submit-pack
+          bash submit.sh "$REPO_URL"
+
+      - name: Collect login credentials if present (never printed)
+        if: always()
+        run: |
+          cd checkers-submit-pack
+          if [ -f ~/.makefun/credentials ]; then cp ~/.makefun/credentials ./makefun-credentials; chmod 600 ./makefun-credentials; fi
+          ls -la
+
+      - name: Save wallet + state as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkers-submit-state
+          path: checkers-submit-pack/
+          include-hidden-files: true
+          retention-days: 7
+
+  finish:
+    if: ${{ inputs.phase == 'finish' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Restore submit state from the submit run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "${{ inputs.submit_run_id }}" ]; then echo "submit_run_id is required for phase=finish"; exit 1; fi
+          gh run download "${{ inputs.submit_run_id }}" --name checkers-submit-state --dir checkers-submit-pack
+          ls checkers-submit-pack/
+
+      - name: Run finish.sh (completes login and submits)
+        run: |
+          cd checkers-submit-pack
+          bash finish.sh
+
+      - name: Collect login credentials if present (never printed)
+        if: always()
+        run: |
+          cd checkers-submit-pack
+          if [ -f ~/.makefun/credentials ]; then cp ~/.makefun/credentials ./makefun-credentials; chmod 600 ./makefun-credentials; fi
+          ls -la
+
+      - name: Save final wallet + credentials as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkers-final-state
+          path: checkers-submit-pack/
+          include-hidden-files: true
+          retention-days: 30
